@@ -1,0 +1,95 @@
+name: JellyTune
+options:
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "26.0"
+
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SWIFT_VERSION: "5.0"
+    # The gradle preBuildScript reads and writes outside the repo (Gradle caches)
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+
+targets:
+  JellyTune:
+    type: application
+    platform: iOS
+    sources:
+      - path: iosApp/Source
+    dependencies:
+      # Shared Kotlin code (Compose UI, Jellyfin API, downloads, AVPlayer), built by the preBuildScript (static)
+      - framework: shared/build/bin/iosArm64/releaseFramework/JellyTuneShared.framework
+        embed: false
+      - sdk: AVFoundation.framework
+      - sdk: MediaPlayer.framework
+      - sdk: Network.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.jellytune
+        PRODUCT_NAME: JellyTune
+        GENERATE_INFOPLIST_FILE: "NO"
+        FRAMEWORK_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/shared/build/bin/iosArm64/releaseFramework"
+    info:
+      path: iosApp/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: $(PRODUCT_NAME)
+        # Bump on every delivery (the Android / Windows version is in gradle.properties)
+        CFBundleShortVersionString: "1.2.6"
+        CFBundleVersion: "9"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Compose Multiplatform checks this key at launch (PlistSanityCheck) and crashes without it
+        CADisableMinimumFrameDurationOnPhone: true
+        # Downloads (Documents/JellyTune, the default "Save to" folder) are visible in the Files app
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # Playback continues in the background and on the lock screen
+        UIBackgroundModes:
+          - audio
+        # Jellyfin servers on a home network are often plain http (http://192.168.x.x:8096)
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        # Connecting to a server on the same Wi-Fi is local network access
+        NSLocalNetworkUsageDescription: "JellyTune connects to your Jellyfin server on the local network to browse and play your music."
+    preBuildScripts:
+      - name: Build Kotlin framework (JellyTuneShared)
+        shell: /bin/bash
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          cd "$SRCROOT"
+          export JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home)}"
+          # /bin/sh ./gradlew does not need the execute bit (lost when unzipping on Windows).
+          # A minimal environment keeps Xcode's variables (SDKROOT etc.) away from the Gradle / Kotlin host tools.
+          env -i HOME="$HOME" PATH="$PATH" JAVA_HOME="$JAVA_HOME" \
+            /bin/sh ./gradlew :shared:linkReleaseFrameworkIosArm64 :shared:assembleIosArm64MainResources --no-daemon
+    postBuildScripts:
+      # Compose resources (composeResources -> Res.drawable.ic_*) are not inside the Kotlin framework; without
+      # this copy the first vectorResource() throws MissingResourceException at launch.
+      - name: Copy Compose resources into the app bundle
+        shell: /bin/bash
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          SRC="$SRCROOT/shared/build/generated/compose/resourceGenerator/assembledResources/iosArm64Main"
+          if [ ! -d "$SRC" ]; then
+            echo "error: assembled Compose resources not found: $SRC" >&2
+            exit 1
+          fi
+          DST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/compose-resources"
+          rm -rf "$DST"
+          mkdir -p "$DST"
+          cp -R "$SRC/." "$DST/"
+          echo "Copied Compose resources: $(find "$DST" -type f | wc -l) files"

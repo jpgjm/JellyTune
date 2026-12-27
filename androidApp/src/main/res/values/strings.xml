@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="channel_downloads">Downloads</string>
+    <string name="channel_downloads_description">Shown while tracks are downloading.</string>
+    <string name="downloading_title">Downloading tracks</string>
+    <plurals name="downloading_text">
+        <item quantity="one">%d track left</item>
+        <item quantity="other">%d tracks left</item>
+    </plurals>
+    <string name="repeat_off">Repeat off</string>
+    <string name="repeat_all">Repeat all</string>
+    <string name="repeat_one">Repeat one</string>
+    <string name="shuffle_on">Shuffle on</string>
+    <string name="shuffle_off">Shuffle off</string>
+</resources>

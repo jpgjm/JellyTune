@@ -1,0 +1,82 @@
+# Portability check for the Windows app image (criteria A/B/C in portable_probe.ps1).
+# Runs after "Build Windows portable" succeeds, downloads its artifact, starts the app on a clean runner
+# and uploads portable-report/ (report.md, report.json). The job fails when something is NG.
+# Allowed exceptions (regex per line): .github/portable-allow.txt
+name: Portability check
+
+on:
+  workflow_run:
+    workflows: ["Build Windows portable"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Run ID of a Build Windows portable run (empty = the latest successful one)"
+        required: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Find the build run
+        id: run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $id = "${{ github.event.workflow_run.id }}"
+          if (-not $id) { $id = "${{ inputs.run_id }}" }
+          if (-not $id) {
+            $id = gh run list --workflow "Build Windows portable" --status success --limit 1 --json databaseId --jq '.[0].databaseId'
+          }
+          if (-not $id) { throw "No successful Build Windows portable run" }
+          "id=$id" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "build run: $id"
+
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: ${{ steps.run.outputs.id }}
+          github-token: ${{ github.token }}
+          pattern: "*_Windows-*"
+          path: dist
+
+      # Process Monitor tells which process made each write, so Windows' own background writes
+      # (Defender updates, Storage Sense...) don't count against the app
+      - name: Get Process Monitor (Sysinternals)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "ProcessMonitor.zip"
+          Invoke-WebRequest -Uri "https://download.sysinternals.com/files/ProcessMonitor.zip" -OutFile $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP "procmon") -Force
+
+      - name: Run the probe
+        shell: pwsh
+        run: |
+          # the app image folder is the one that holds the launcher exe next to runtime\ and app\
+          $exe = Get-ChildItem dist -Recurse -Filter *.exe -File |
+            Where-Object { Test-Path (Join-Path $_.DirectoryName "runtime") } | Select-Object -First 1
+          if (-not $exe) { throw "No app image (exe next to runtime\) under dist" }
+          # copy out of the workspace so the check doesn't count the checkout as "inside the app"
+          $app = Join-Path $env:RUNNER_TEMP "app\$($exe.Directory.Name)"
+          New-Item -ItemType Directory -Force -Path (Split-Path $app) | Out-Null
+          Copy-Item -LiteralPath $exe.DirectoryName -Destination $app -Recurse
+          $allow = ".github/portable-allow.txt"
+          ./.github/scripts/portable_probe.ps1 -AppDir $app -Exe (Join-Path $app $exe.Name) `
+            -AllowFile $allow -OutDir portable-report -Seconds 45 -MoveTo "C:\portable-moved" `
+            -Procmon (Join-Path $env:RUNNER_TEMP "procmon\Procmon64.exe") -TraceDir (Join-Path $env:RUNNER_TEMP "trace")
+          # -MoveTo: another folder, and another drive when RUNNER_TEMP is on D:
+
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: portable-report
+          path: portable-report
+          if-no-files-found: ignore

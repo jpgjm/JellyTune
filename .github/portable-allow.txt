@@ -1,0 +1,3 @@
+# Allowed writes outside the app folder (one regular expression per line), read by portable_probe.ps1.
+# Downloaded music goes to %USERPROFILE%\Downloads\JellyTune by design.
+\\Downloads\\JellyTune(\\|$)
